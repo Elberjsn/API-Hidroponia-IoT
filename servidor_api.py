@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, field_validator
 
+# Configuração do fuso horário padrão para os registros
 TZ_BR = ZoneInfo("America/Sao_Paulo")
 ARQUIVO_DB = os.getenv("HIDRO_DB", "hidroponia_v3.db")
 
@@ -74,9 +75,10 @@ app = FastAPI(
     lifespan=lifespan
 )
 
+# Configuração de CORS para produção (permite consumo via Front-end/Streamlit)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], 
+    allow_origins=["*"],  # Em produção estrita, substitua "*" pelos domínios autorizados (ex: ["https://meupainel.com"])
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -132,7 +134,7 @@ def verificar_status():
     try:
         with closing(conectar()) as conn:
             total = conn.execute("SELECT COUNT(*) FROM leituras").fetchone()[0]
-        return {"STATUS": "ok", "hora_servidor": datetime.now(TZ_BR).strftime("%d/%m/%Y %H:%M:%S"), "total_leituras": total}
+        return {"STATUS": "ok","leituras": total, "hora_servidor": datetime.now(TZ_BR).strftime("%d/%m/%Y %H:%M")}
     except sqlite3.Error as e:
         log.error("Erro no Health Check: %s", e)
         raise HTTPException(status_code=500, detail="Banco de dados inacessível.")
@@ -146,9 +148,9 @@ def receber_leitura(leitura: Leitura, request: Request):
     ts = normalizar_timestamp(leitura.timestamp)
     simulados = leitura.sensores_simulados
     simulados_str = ",".join(simulados) if isinstance(simulados, list) else (str(simulados) if simulados is not None else None)
-    
+
     try:
-        with closing(conectar()) as conn, conn:    
+        with closing(conectar()) as conn, conn:
             conn.execute(
                 """INSERT OR IGNORE INTO leituras
                    (id_fazenda, id_planta, nome_planta, timestamp, temp_agua, temp_ambiente, ph, ec,
@@ -166,7 +168,6 @@ def receber_leitura(leitura: Leitura, request: Request):
     log.info("%s %s | agua=%s amb=%s ph=%s ec=%s%s%s", request.client.host if request.client else "?",
              leitura.nome_planta, leitura.temp_agua, leitura.temp_ambiente, leitura.ph, leitura.ec,
              f" | SIMULADOS={simulados_str}" if simulados_str else "", " | DUPLICADA (ignorada)" if duplicada else "")
-    
     return {"status": "UP", "duplicada": duplicada}
 
 @app.get("/v1/leituras", summary="Listar leituras globais")
@@ -186,9 +187,8 @@ def listar_leituras(
     if desde:
         filtros.append("timestamp >= ?")
         params.append(normalizar_timestamp(desde).isoformat())
-        
     where = (" WHERE " + " AND ".join(filtros)) if filtros else ""
-    
+
     try:
         with closing(conectar()) as conn:
             total = conn.execute(f"SELECT COUNT(*) FROM leituras{where}", params).fetchone()[0]
@@ -397,4 +397,5 @@ def exportar_leituras(
 
 if __name__ == "__main__":
     import uvicorn
+    # A execução em ambiente de deploy real deve ser tratada via Gunicorn/Uvicorn pelo shell do sistema
     uvicorn.run(app, host="0.0.0.0", port=8000)
